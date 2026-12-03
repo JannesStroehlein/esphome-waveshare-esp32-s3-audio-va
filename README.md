@@ -70,7 +70,7 @@ https://github.com/user-attachments/assets/3236cd4f-7184-4eee-a16a-0db6fe1603a3
 
 ## Quick start
 
-> Requires **ESPHome 2026.11.0+**.
+> Requires **ESPHome 2026.12.0+** (the 2026.12.0b1 beta works).
 
 1. Copy `secrets.example.yaml` to `secrets.yaml` and fill in your Wi-Fi. The
    native API is unencrypted by default; enable encryption in `base/core.yaml`
@@ -211,6 +211,25 @@ If several satellites share one Home Assistant instance and can hear the same
 voice, give each a different wake word. Home Assistant ignores a wake word it
 already heard within the last two seconds, on any device, so two satellites on
 the same word cancel each other out (the second one beeps and does nothing).
+
+### Wake word verification (Home Assistant Voice Support)
+
+With Home Assistant's [Voice Support](https://www.home-assistant.io/integrations/voice_support/)
+app (Labs, Home Assistant 2026.12 or newer), the device sends the last 1.5 s
+of mic audio with every detection, and Home Assistant checks the wake word with
+a larger model before it accepts it. Nothing needs to be set on the device: it
+switches over when Home Assistant asks for the audio. While it is on:
+
+- No wake beep and no pause: say the wake word and the command in one go. The
+  ring lights on detection and goes back to idle if Home Assistant rejects it.
+- Music is ducked only once Home Assistant accepts the wake word.
+- The sensitivity presets lower the on-device cutoffs for Okay Nabu, Hey Jarvis
+  and Hey Mycroft to 0.5 / 0.4 / 0.3 (Slightly / Moderately / Very), so the
+  device proposes more detections and Home Assistant drops the false ones.
+  **Custom** keeps the slider value. A ringing timer uses the normal cutoffs.
+
+Home Assistant verifies only Okay Nabu, Hey Jarvis and Hey Mycroft. With
+**Alexa** selected it verifies nothing, and the device behaves as before.
 
 ### Saying "Stop"
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Before you update
+- **ESPHome 2026.12.0 or newer is required** (2026.12.0b1 works). The wake
+  word audio option of `voice_assistant` first ships in 2026.12.
+
+### Added
+- **Wake word verification by Home Assistant's Voice Support app.** When Home
+  Assistant asks for it, the device sends 1.5 s of audio from before each
+  detection so the app can confirm the wake word with a larger model. The wake
+  beep is skipped so the command can follow the wake word directly, music is
+  ducked only after Home Assistant accepts, and the sensitivity presets lower
+  the Okay Nabu, Hey Jarvis and Hey Mycroft cutoffs to 0.5 / 0.4 / 0.3 (the Voice
+  PE values). Without the app, nothing changes.
+
+### Changed
+- **ESP-IDF pinned to 5.5.6.** ESPHome 2026.12 moves to ESP-IDF 6.1 by
+  default, which the echo canceller does not build on yet.
+
 ## [1.3.0] - 2026-11-21
 
 ### Before you update

@@ -115,7 +115,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.11.0    # es7210 tdm (echo cancellation)
+  min_version: 2026.12.0    # voice_assistant wake_word_audio (2026.12.0b1 passes too)
   on_boot:
     # Publish a "no timer" placeholder and paint the ring as early as we can, so
     # the device shows life while Wi-Fi/API are still coming up.
@@ -209,7 +209,10 @@ esp32:
   flash_size: 16MB
   framework:
     type: esp-idf
-    version: recommended
+    # ESPHome 2026.12 recommends ESP-IDF 6.1, which aec_speexdsp does not build
+    # on yet (the I2S driver is left out and its types moved). 5.5.6 is what
+    # ESPHome 2026.11 used.
+    version: 5.5.6
     sdkconfig_options:
       CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
       CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
@@ -608,12 +611,23 @@ micro_wake_word:
                                         not:
                                           voice_assistant.is_running:
                                       timeout: 2s
-                            # Beep, then start Assist.
+                            # Home Assistant verifies the wake word: light the
+                            # ring now (on_wake_word_rejected turns it off) and
+                            # start at once, with no beep, so the command can
+                            # follow the wake word without a pause.
+                            - if:
+                                condition:
+                                  lambda: return id(va).is_wake_word_audio_active();
+                                then:
+                                  - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
+                                  - script.execute: control_leds
+                            # Otherwise beep, then start Assist.
                             - if:
                                 condition:
                                   and:
                                     - switch.is_on: wake_sound
                                     - switch.is_off: night_mode   # the ring is enough at night
+                                    - lambda: return !id(va).is_wake_word_audio_active();
                                 then:
                                   - script.execute:
                                       id: play_sound
@@ -628,6 +642,14 @@ voice_assistant:
   microphone: i2s_mics
   media_player: external_media_player
   micro_wake_word: mww
+  # When Home Assistant asks for it (the Voice Support app, Settings > System >
+  # Labs), the device keeps the last 1.5 s of mic audio and sends it with each
+  # detection, so HA can check the wake word with a larger model and drop false
+  # ones. Without the app nothing changes. HA verifies only Okay Nabu, Hey
+  # Jarvis and Hey Mycroft; with Alexa selected it verifies nothing.
+  wake_word_audio:
+    buffer_duration: 1500ms
+    timeout: 2s
   use_wake_word: false
   noise_suppression_level: 0
   auto_gain: 0 dbfs
@@ -640,6 +662,8 @@ voice_assistant:
         then:
           - switch.turn_off: mic_mute_switch
     - lambda: id(init_in_progress) = false;
+    # HA has just said whether it wants wake word audio: pick the cutoffs.
+    - script.execute: apply_wake_word_sensitivity
     # Respect the diagnostics switch - it used to be overridden here on every
     # HA (re)connect.
     - if:
@@ -682,6 +706,15 @@ voice_assistant:
         then:
           - lambda: id(voice_assistant_phase) = ${voice_assist_error_phase_id};
           - script.execute: control_leds
+    # HA did not accept or reject the wake word in time: show the error
+    # briefly, then go back to idle.
+    - if:
+        condition:
+          - lambda: return code == "wake-word-verification-timeout";
+        then:
+          - delay: 1s
+          - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+          - script.execute: control_leds
     - if:
         condition:
           - lambda: return code == "cloud-auth-failed";
@@ -690,11 +723,29 @@ voice_assistant:
               id: play_sound
               priority: true
               sound_file: !lambda return id(error_cloud_expired);
+  # Duck music hard while listening. With wake word verification, only once
+  # HA has accepted the wake word, so a false one leaves the music alone.
   on_start:
-    - mixer_speaker.apply_ducking:
-        id: media_mixing_input
-        decibel_reduction: 30    # duck music hard while listening
-        duration: 0.0s
+    - if:
+        condition:
+          lambda: return !id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 30
+              duration: 0.0s
+  on_wake_word_detected:
+    - if:
+        condition:
+          lambda: return id(va).is_wake_word_audio_active();
+        then:
+          - mixer_speaker.apply_ducking:
+              id: media_mixing_input
+              decibel_reduction: 30
+              duration: 0.0s
+  on_wake_word_rejected:
+    - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+    - script.execute: control_leds
   on_listening:
     - lambda: id(voice_assistant_phase) = ${voice_assist_waiting_for_command_phase_id};
     - script.execute: control_leds
@@ -1065,6 +1116,10 @@ script:
 
   # The "Stop" model (internal) is left out: it keeps its own manifest cutoff,
   # since a preset offset would make it fire on the reply audio itself.
+  # When HA verifies wake words (wake_word_audio), the presets drop the three
+  # models it can check to 0.5 / 0.4 / 0.3, the Voice PE values: the device
+  # only proposes detections and HA rejects the false ones. Not while a timer
+  # rings, where any detection silences the alarm without asking HA.
   - id: apply_wake_word_sensitivity
     mode: restart
     then:
@@ -1089,6 +1144,14 @@ script:
             else if (opt == "Very sensitive") offset = 75;    // about -0.29
             for (auto *m : id(mww).get_wake_words())
               if (!m->get_internal_only()) preset(m, offset);
+            if (id(va).is_wake_word_audio_active() && !id(timer_ringing).state) {
+              uint8_t cutoff = 102;                                     // 0.40
+              if (opt == "Slightly sensitive") cutoff = 128;            // 0.50
+              else if (opt == "Very sensitive") cutoff = 77;            // 0.30
+              id(okay_nabu).set_probability_cutoff(cutoff);
+              id(hey_jarvis).set_probability_cutoff(cutoff);
+              id(hey_mycroft).set_probability_cutoff(cutoff);
+            }
           }
           for (auto *m : id(mww).get_wake_words()) {
             ESP_LOGI("wake_word", "Sensitivity '%s': %s cutoff %u%s", opt.c_str(), m->get_wake_word().c_str(),
@@ -1640,12 +1703,14 @@ switch:
           decibel_reduction: 20
           duration: 0.0s
       - micro_wake_word.enable_model: stop   # "Stop" silences the alarm
+      - script.execute: apply_wake_word_sensitivity   # normal cutoffs while ringing
       - script.execute: ring_timer
       - script.execute: control_leds
       - delay: 15min           # give up if nobody stops it
       - switch.turn_off: timer_ringing
     on_turn_off:
       - micro_wake_word.disable_model: stop
+      - script.execute: apply_wake_word_sensitivity
       - script.execute: disable_repeat
       - if:
           condition:
